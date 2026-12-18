@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { basename, dirname, join, relative } from "node:path";
 import { CONFIG } from "../src/lib/config.js";
 import { SCHEMA, normTitle } from "../src/lib/db.js";
-import { parseHelpPage } from "../src/lib/helpPage.js";
+import { parseHelpPage, screenPaths } from "../src/lib/helpPage.js";
 import { splitMarkdown } from "../src/lib/markdown.js";
 import { GUIDES, HELP_CACHE, SOURCES, helpUrl } from "../src/lib/sources.js";
 import type { TocFile, TocNode } from "./fetch-help.js";
@@ -87,7 +87,7 @@ db.transaction(() => {
           seen.add(docId);
           const page = parseHelpPage(readFileSync(join(dir, "pages", file!), "utf8"), link);
           if (page.markdown) {
-            insert.run(docId, g.id, n.t, normTitle(n.t), null, helpUrl(g, file!), page.markdown, trail.join(" > ") || null, page.menus.join("\n") || null);
+            insert.run(docId, g.id, n.t, normTitle(n.t), null, helpUrl(g, file!), page.markdown, trail.join(" > ") || null, screenPaths(page, g.client, n.t).join("\n") || null);
             count++;
           }
         }

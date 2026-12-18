@@ -115,7 +115,7 @@ export function searchLocal(query: string, filter: LocalFilter = {}, limit = 20,
     if (hits.size >= limit) break;
     const params: unknown[] = [match];
     const rows = database.prepare(
-      `SELECT d.id, d.source, d.title, d.version, d.url, snippet(docs_fts, 2, '', '', ' … ', 32) AS snippet
+      `SELECT d.id, d.source, d.title, d.version, d.url, snippet(docs_fts, 3, '', '', ' … ', 32) AS snippet
        FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
        WHERE docs_fts MATCH ?${filterSql(filter, params)}
        ORDER BY bm25(docs_fts, 10.0, 20.0, 3.0, 1.0) * (CASE WHEN d.source IN ('b1-help', 'b1-webclient-help') THEN 2 ELSE 1 END) LIMIT ?`
@@ -168,17 +168,14 @@ export function findScreen(name: string, sources = GUIDE_SOURCES, database = ope
   if (exact) return exact;
   const terms = [...new Set(n.match(/[\p{L}\p{N}_]+/gu) ?? [])];
   if (!terms.length) return undefined;
-  for (const op of [" ", " OR "]) {
-    const p2: unknown[] = [`title : (${terms.map((t) => `"${t}"`).join(op)})`];
-    const row = database.prepare(
-      `SELECT d.id, d.source, d.title, d.key, d.version, d.url, d.content, d.path, d.menus
-       FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
-       WHERE docs_fts MATCH ? AND d.${guideFilter(sources, p2)}
-       ORDER BY bm25(docs_fts, 10.0, 0.0, 1.0, 0.2) * (CASE WHEN d.menus IS NULL THEN 1 ELSE 1.5 END) LIMIT 1`
-    ).get(...p2) as DocRow | undefined;
-    if (row) return row;
-  }
-  return undefined;
+  const p2: unknown[] = [`title : (${terms.map((t) => `"${t}"`).join(" ")})`];
+  const row = database.prepare(
+    `SELECT d.id, d.source, d.title, d.key, d.version, d.url, d.content, d.path, d.menus
+     FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
+     WHERE docs_fts MATCH ? AND d.${guideFilter(sources, p2)}
+     ORDER BY length(d.title), bm25(docs_fts, 10.0, 0.0, 1.0, 0.2) * (CASE WHEN d.menus IS NULL THEN 1 ELSE 1.5 END) LIMIT 1`
+  ).get(...p2) as DocRow | undefined;
+  return row;
 }
 
 /** Ancestors (root first) and children of a document's place in its guide's table of contents. */
@@ -214,7 +211,7 @@ export function tocResolve(path: string[], source: string, database = openDb()):
        SELECT id, 0 FROM toc WHERE source = ? AND (CASE WHEN ? IS NULL THEN parent IS NULL ELSE parent = ? END)
        UNION ALL SELECT t.id, sub.depth + 1 FROM toc t JOIN sub ON t.parent = sub.id WHERE sub.depth < 4)
      SELECT ${TOC_COLS} FROM toc t JOIN sub ON sub.id = t.id
-     WHERE t.norm IN (?, ?) OR t.norm LIKE ?
+     WHERE t.norm IN (?, ?) OR instr(t.norm, ?) > 0
      ORDER BY t.norm NOT IN (?, ?), sub.depth, length(t.norm), t.ord LIMIT 1`
   );
   let node: TocEntry | undefined;
@@ -222,7 +219,7 @@ export function tocResolve(path: string[], source: string, database = openDb()):
   for (const seg of path) {
     const n = normTitle(seg);
     const parent = node?.id ?? null;
-    const hit = find.get(source, parent, parent, n, `${n} window`, `%${n}%`, n, `${n} window`) as TocEntry | undefined;
+    const hit = find.get(source, parent, parent, n, `${n} window`, n, n, `${n} window`) as TocEntry | undefined;
     if (!hit) return { node, trail, missing: seg };
     node = hit;
     trail.push(hit.title);

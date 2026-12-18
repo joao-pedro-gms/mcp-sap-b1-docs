@@ -63,8 +63,6 @@ describe.skipIf(!existsSync(CONFIG.DB_PATH))("MCP server", async () => {
     const docs = await call("b1_menu", { path: "sales – a/r > sales documents" });
     expect(docs.body.path).toBe("Sales - A/R > Sales Documents");
     expect(docs.body.children.map((c: any) => c.title)).toContain("Sales Order");
-    const web = await call("b1_menu", { client: "web" });
-    expect(web.body.children.length).toBeGreaterThan(3);
     const bad = await call("b1_menu", { path: "Financials > nonsense" });
     expect(bad.isError).toBe(true);
     expect(bad.body.options).toContain("Journal Entry");
@@ -73,5 +71,15 @@ describe.skipIf(!existsSync(CONFIG.DB_PATH))("MCP server", async () => {
   it.skipIf(!hasGuide)("ranks the user guide first for UI questions", async () => {
     const { body } = await call("search", { query: "document numbering series", includeOnline: false, limit: 5 });
     expect(body.results[0].source).toBe("b1-help");
+  });
+
+  const hasWeb = existsSync(CONFIG.DB_PATH) && stats().some(s => s.source === "b1-webclient-help");
+  it.skipIf(!hasWeb)("uses Web Client apps and launch tiles instead of configuration paths", async () => {
+    const web = await call("b1_menu", { client: "web" });
+    expect(web.body.children.map((c: any) => c.title)).toContain("Sales");
+    const navigate = async (screen: string) => (await call("b1_navigate", { client: "web", screen })).body;
+    expect((await navigate("Sales Order")).navigation).toEqual(["Home Page → Sales Orders", "Home Page → Create Sales Order"]);
+    expect((await navigate("Creating Sales Orders")).navigation).toEqual(["Home Page → Create Sales Order"]);
+    expect((await navigate("Nonexistent Sales Widget")).error).toBeDefined();
   });
 });

@@ -22,7 +22,6 @@ jobs:
           key: sap-help-${{ hashFiles('src/lib/sources.ts') }}-${{ github.run_id }}
           restore-keys: sap-help-
       - run: npm run fetch:help
-        continue-on-error: true
         timeout-minutes: 40
       - run: npm run build
       - run: npm test

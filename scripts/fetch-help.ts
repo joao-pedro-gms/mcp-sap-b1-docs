@@ -30,7 +30,11 @@ async function getJson(path: string, params: Record<string, string | number>): P
 
 function files(nodes: TocNode[], out: string[] = []): string[] {
   for (const n of nodes) {
-    if (n.u) out.push(n.u);
+    if (n.u) {
+      const file = n.u.split("#")[0];
+      if (!/^[a-z0-9_-]+\.html$/i.test(file)) throw new Error(`Invalid guide filename: ${file}`);
+      out.push(file);
+    }
     files(n.c ?? [], out);
   }
   return out;
@@ -47,19 +51,22 @@ async function syncGuide(g: GuideDef): Promise<void> {
   const info = await getJson("pagecontent", { deliverableInfo: 1, deliverable_id: deliverableId, buildNo, loadlandingpageontopicnotfound: "true" });
   const toc: TocFile = { guide: g.id, deliverableId, buildNo, title: info.deliverable.title, toc: info.deliverable.fullToc ?? [] };
 
+  const topics = files(toc.toc);
+  if (!topics.length) throw new Error(`No topics for ${g.id}`);
   const tocPath = join(dir, "toc.json");
   const old: TocFile | null = existsSync(tocPath) ? JSON.parse(readFileSync(tocPath, "utf8")) : null;
   if (old && old.buildNo !== buildNo) rmSync(join(dir, "pages"), { recursive: true, force: true });
   mkdirSync(join(dir, "pages"), { recursive: true });
 
-  const todo = [...new Set(files(toc.toc))].filter((f) => !existsSync(join(dir, "pages", f)));
+  const todo = [...new Set(topics)].filter((f) => !existsSync(join(dir, "pages", f)));
   let done = 0;
   let failed = 0;
   const worker = async () => {
     for (let f = todo.shift(); f; f = todo.shift()) {
       try {
         const page = await getJson("pagecontent", { deliverableInfo: 0, deliverable_id: deliverableId, buildNo, file_path: f });
-        writeFileSync(join(dir, "pages", f), page.body ?? "");
+        if (!page.body) throw new Error(`Empty topic: ${f}`);
+        writeFileSync(join(dir, "pages", f), page.body);
       } catch (e: any) {
         failed++;
         console.warn(`  ! ${e.message}`);
@@ -70,7 +77,7 @@ async function syncGuide(g: GuideDef): Promise<void> {
   const total = todo.length;
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   writeFileSync(tocPath, JSON.stringify(toc));
-  console.log(`✓ ${g.id}: "${toc.title}" build ${buildNo}, ${files(toc.toc).length} topics (${total - failed} new, ${failed} failed)`);
+  console.log(`✓ ${g.id}: "${toc.title}" build ${buildNo}, ${topics.length} topics (${total - failed} new, ${failed} failed)`);
   if (failed) process.exitCode = 1;
 }
 

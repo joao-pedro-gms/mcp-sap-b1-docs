@@ -20,13 +20,15 @@ Example `b1_navigate {"screen": "Item Master Data: General Tab"}`:
 ```json
 {
   "title": "Item Master Data: General Tab",
-  "navigation": ["Inventory → Item Master Data", "Tools → Form Settings"],
+  "navigation": ["Inventory → Item Master Data"],
   "navigationOf": "Item Master Data",
   "menuTree": "Inventory > Item Master Data > Item Master Data: General Tab",
   "subtopics": [],
   "text": "# Item Master Data: General Tab ..."
 }
 ```
+
+Use English screen names. For example, `b1_navigate {"client":"web","screen":"Sales Order"}` lists the **Sales Orders** and **Create Sales Order** apps on the home page. `menuTree` is the guide breadcrumb. `navigation` shows paths found in the documentation, which can include related settings. Confirm the steps in `text` for your permissions and release.
 
 ## Sources
 
@@ -50,7 +52,7 @@ Requires Node.js 20 or later and git.
 git clone https://github.com/joao-pedro-gms/mcp-sap-b1-docs.git
 cd mcp-sap-b1-docs
 npm install
-npm run setup   # documentation submodules + SAP Help user guides into cache/ (~7,500 pages, 20-30 min the first time; incremental afterwards)
+npm run setup   # documentation submodules + SAP Help user guides into cache/ (~8,200 pages, 20-30 min the first time; incremental afterwards)
 npm run build   # compile and build dist/data/docs.sqlite
 npm test
 ```
@@ -74,7 +76,7 @@ Claude Code: `claude mcp add sap-b1-docs -- node /path/to/mcp-sap-b1-docs/dist/s
 
 ```bash
 npm run start:http          # http://127.0.0.1:3122/mcp, health at /health
-docker build -t mcp-sap-b1-docs . && docker run   # after npm run setup; -p 3122:3122 mcp-sap-b1-docs
+docker build -t mcp-sap-b1-docs . && docker run -p 3122:3122 mcp-sap-b1-docs
 ```
 
 The HTTP transport is stateless Streamable HTTP (POST `/mcp`).
