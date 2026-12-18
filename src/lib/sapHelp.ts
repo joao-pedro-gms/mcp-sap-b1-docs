@@ -31,18 +31,6 @@ function truncateResult(result: TruncationResult): { content: string; truncation
 // html5.uacp topic set as "standard,html,pdf,others", minus the unfetchable PDFs.
 const FETCHABLE_TRANSTYPES = "standard,html";
 
-// abapFlavor → SAP Help content-index `product` facet, to scope the online leg so conceptual ABAP
-// queries draw semantic matches from ABAP docs only, not the whole cross-product corpus (which
-// outranked correct local hits — the online-merge pollution bug; see test/eval/candidate-probes.md).
-// PROVENANCE: `ABAP_PLATFORM_NEW` is NOT a catalogued product (absent from topproducts; no version
-// axis) — it is an internal content-index facet, validated empirically 2026-06-19 to return ABAP
-// Platform docs (latest only, versionId 202510.001). If it ever stops returning hits, fall back to
-// the catalog-named `SAP_NETWEAVER_AS_ABAP_752`. `ABAP_ENVIRONMENT` IS a real product (version "Cloud").
-export const ABAP_HELP_PRODUCTS: Record<'standard' | 'cloud', string> = {
-  standard: "ABAP_PLATFORM_NEW",
-  cloud: "ABAP_ENVIRONMENT",
-};
-
 // Result-id encoding for the search↔fetch round-trip. A help id is either a loio (hex) or a
 // sanitised "url-<slug>-<hash>" — both live in [A-Za-z0-9_-] and can never contain "~", so we use
 // it as the version delimiter and let the opaque versionId ride through verbatim (see encodeSapHelpId).
@@ -157,7 +145,7 @@ async function fetchHelpResults(query: string, version: string, product = ""): P
     language: "en-US",
   };
   const response = await fetch(`${BASE}/http.svc/elasticsearch?${toQuery(searchParams)}`, {
-    headers: { Accept: "application/json", "User-Agent": "mcp-sap-docs/help-search", Referer: BASE },
+    headers: { Accept: "application/json", "User-Agent": "mcp-sap-b1-docs/help-search", Referer: BASE },
     signal: AbortSignal.timeout(CONFIG.SAP_HELP_TIMEOUT_MS),
   });
   if (!response.ok) {
@@ -168,16 +156,9 @@ async function fetchHelpResults(query: string, version: string, product = ""): P
 }
 
 /**
- * Relaxation ladder for the two independent, OPTIONAL SAP Help filters — a `version` pin and a
- * `product` scope. Tries the most specific combo first, then relaxes the PRODUCT scope (an optional
- * noise filter, and the value most likely to be a wrong/guessed slug) BEFORE the VERSION pin (the
- * caller's explicit release constraint) — so a bad product never silently swaps the requested
- * release. The final attempt is unscoped-latest = the original pre-filter behaviour, so the leg is
- * never lost. Returns the hits plus the version that actually produced them (drives id encoding).
- *
- * `fetcher` is injected so the ladder is unit-testable without the network (see
- * test/help-fallback-ladder.test.ts). Combos that collapse to a duplicate when version/product is
- * empty are de-duplicated, so no combination is ever fetched twice.
+ * Tries the caller's `version` pin first, then latest. The product scope is never dropped, so
+ * results stay inside SAP Business One. Returns the hits plus the version that produced them
+ * (drives id encoding). `fetcher` is injected so the ladder is unit-testable without the network.
  */
 export async function resolveHelpResults(
   fetcher: (query: string, version: string, product: string) => Promise<SapHelpSearchResult[]>,
@@ -190,9 +171,7 @@ export async function resolveHelpResults(
     if (!attempts.some(([av, ap]) => av === v && ap === p)) attempts.push([v, p]);
   };
   add(requested, scope); // most specific
-  add(requested, "");    // drop product (noise filter), KEEP the version pin
-  add("", scope);        // drop version, keep the product scope
-  add("", "");           // drop both = prior unscoped-latest behaviour
+  add("", scope);        // drop the version pin, never the product scope (B1 only)
 
   let results: SapHelpSearchResult[] = [];
   for (const [v, p] of attempts) {
@@ -205,11 +184,8 @@ export async function resolveHelpResults(
 export async function searchSapHelp(query: string, version?: string, product?: string): Promise<SearchResponse> {
   try {
     const requested = (version ?? "").trim();
-    const scope = (product ?? "").trim();
-    // Resolve the two optional filters via the relaxation ladder: it relaxes a wrong/empty PRODUCT
-    // before the caller's VERSION pin and never goes below unscoped-latest, so the leg is never lost
-    // and a bad product never silently swaps the requested release. `usedVersion` then drives id
-    // encoding, so a later fetch follows whichever release actually answered. See resolveHelpResults.
+    const scope = (product ?? "").trim() || CONFIG.SAP_HELP_PRODUCTS;
+    // usedVersion drives id encoding, so a later fetch follows whichever release answered.
     const { results, usedVersion } = await resolveHelpResults(fetchHelpResults, query, requested, scope);
 
     if (!results.length) {
@@ -279,30 +255,7 @@ export async function searchSapHelp(query: string, version?: string, product?: s
       }
     });
 
-    // Format response similar to other search functions
-    const formattedResults = searchResults.slice(0, 20).map((result, i) => 
-      `[${i}] **${result.title}**\n   ID: \`${result.id}\`\n   URL: ${result.url}\n   ${result.description}\n`
-    ).join('\n');
-
-    return {
-      results: searchResults.length > 0 ? searchResults : [{
-        library_id: "sap-help",
-        topic: '',
-        id: "search-results",
-        title: `SAP Help Search Results for "${query}"`,
-        url: '',
-        snippet: `Found ${searchResults.length} results from SAP Help:\n\n${formattedResults}\n\nUse sap_help_get with the ID of any result to retrieve the full content.`,
-        score: 0,
-        metadata: {
-          source: "help",
-          totalSnippets: searchResults.length
-        },
-        // Legacy fields for backward compatibility
-        description: `Found ${searchResults.length} results from SAP Help:\n\n${formattedResults}\n\nUse sap_help_get with the ID of any result to retrieve the full content.`,
-        totalSnippets: searchResults.length,
-        source: "help"
-      }]
-    };
+    return { results: searchResults };
 
   } catch (error: any) {
     return {
@@ -354,7 +307,7 @@ export async function getSapHelpDocument(
   // id, parseSapHelpId pulls it back off. No suffix → latest (prior behaviour).
   const { helpId, version } = parseSapHelpId(resultId);
   if (!helpId) {
-    throw new Error("Invalid SAP Help result ID. Use an ID from sap_help_search results.");
+    throw new Error("Invalid SAP Help result ID. Use an ID returned by search.");
   }
 
   // Try the version-specific content first; on empty/error fall back ONCE to the default
@@ -415,7 +368,7 @@ async function resolveSapHelpContent(
       };
       const searchUrl = `${BASE}/http.svc/elasticsearch?${toQuery(searchParams)}`;
       const searchResponse = await fetch(searchUrl, {
-        headers: { Accept: "application/json", "User-Agent": "mcp-sap-docs/help-get", Referer: BASE },
+        headers: { Accept: "application/json", "User-Agent": "mcp-sap-b1-docs/help-get", Referer: BASE },
         signal: AbortSignal.timeout(CONFIG.SAP_HELP_TIMEOUT_MS),
       });
       if (!searchResponse.ok) return null;
@@ -480,7 +433,7 @@ This SAP Help search result does not expose a LOIO page id through the search AP
     };
     const metadataUrl = `${BASE}/http.svc/deliverableMetadata?${toQuery(metadataParams)}`;
     const metadataResponse = await fetch(metadataUrl, {
-      headers: { Accept: "application/json", "User-Agent": "mcp-sap-docs/help-metadata", Referer: BASE },
+      headers: { Accept: "application/json", "User-Agent": "mcp-sap-b1-docs/help-metadata", Referer: BASE },
       signal: AbortSignal.timeout(CONFIG.SAP_HELP_TIMEOUT_MS),
     });
     if (!metadataResponse.ok) return null;
@@ -494,7 +447,7 @@ This SAP Help search result does not expose a LOIO page id through the search AP
     const pageParams = { deliverableInfo: "1", deliverable_id, buildNo, file_path };
     const pageUrl = `${BASE}/http.svc/pagecontent?${toQuery(pageParams)}`;
     const pageResponse = await fetch(pageUrl, {
-      headers: { Accept: "application/json", "User-Agent": "mcp-sap-docs/help-content", Referer: BASE },
+      headers: { Accept: "application/json", "User-Agent": "mcp-sap-b1-docs/help-content", Referer: BASE },
       signal: AbortSignal.timeout(CONFIG.SAP_HELP_TIMEOUT_MS),
     });
     if (!pageResponse.ok) return null;
