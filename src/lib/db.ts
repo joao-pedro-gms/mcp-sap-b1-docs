@@ -57,6 +57,9 @@ export function normTitle(s: string): string {
 
 const DOC_COLS = "id, source, title, key, version, url, content, path, menus";
 
+/** Bumped whenever SCHEMA changes, so a stale index file fails with an instruction instead of a SQLite error. */
+export const SCHEMA_VERSION = 1;
+
 let db: Database.Database | null = null;
 
 export function openDb(path = CONFIG.DB_PATH): Database.Database {
@@ -65,6 +68,11 @@ export function openDb(path = CONFIG.DB_PATH): Database.Database {
     throw new Error(`Search index not found at ${path}. Run "npm run setup" and "npm run build" first.`);
   }
   db = new Database(path, { readonly: true, fileMustExist: true });
+  const version = db.pragma("user_version", { simple: true }) as number;
+  if (version !== SCHEMA_VERSION) {
+    closeDb();
+    throw new Error(`Search index at ${path} has schema ${version}, expected ${SCHEMA_VERSION}. Run "npm run build" first.`);
+  }
   return db;
 }
 
@@ -180,11 +188,12 @@ export function findScreen(name: string, sources = GUIDE_SOURCES, database = ope
 
 /** Ancestors (root first) and children of a document's place in its guide's table of contents. */
 export function tocContext(docId: string, database = openDb()): { ancestors: TocEntry[]; children: TocEntry[] } {
-  const node = database.prepare("SELECT id, parent FROM toc WHERE doc_id = ? LIMIT 1").get(docId) as { id: number; parent: number | null } | undefined;
+  const node = database.prepare("SELECT id, parent FROM toc WHERE doc_id = ? ORDER BY id LIMIT 1").get(docId) as { id: number; parent: number | null } | undefined;
   if (!node) return { ancestors: [], children: [] };
   const ancestors: TocEntry[] = [];
   const byId = database.prepare(`SELECT ${TOC_COLS}, t.parent FROM toc t WHERE t.id = ?`);
-  for (let p = node.parent; p !== null; ) {
+  // A malformed parent chain must not hang the request.
+  for (let p = node.parent, depth = 0; p !== null && depth < 64; depth++) {
     const row = byId.get(p) as (TocEntry & { parent: number | null }) | undefined;
     if (!row) break;
     const { parent, ...entry } = row;

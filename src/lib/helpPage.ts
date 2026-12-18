@@ -1,5 +1,6 @@
 // Converts a cached SAP Help topic (raw HTML body) into Markdown plus its navigation paths.
 import { createDocument } from "@mixmark-io/domino";
+import { normTitle } from "./db.js";
 import { htmlToMarkdown } from "./htmlToMarkdown.js";
 
 export interface HelpPage {
@@ -31,15 +32,20 @@ export function parseHelpPage(html: string, link: (file: string) => string): Hel
   return { markdown: htmlToMarkdown(root.innerHTML).replace(/\n{3,}/g, "\n\n"), menus };
 }
 
+/** Tile names come from converted Markdown: drop link/emphasis syntax and quotes. */
+function plain(name: string): string {
+  return name.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").replace(/^["'\u201c\u201d\u2018\u2019]+|["'\u201c\u201d\u2018\u2019]+$/g, "").trim();
+}
+
 /** Web Client guides describe launch tiles in prose. Menu cascades often refer to desktop prerequisites. */
 export function screenPaths(page: HelpPage, client: "desktop" | "web", title: string): string[] {
   if (client === "web") {
     const apps = page.markdown.split(/^## Apps$/m)[1]?.split(/^## /m)[0] ?? "";
-    const names = Array.from(apps.matchAll(/^- +(.+)$/gm), m => m[1].trim());
-    for (const m of page.markdown.matchAll(/click the ([^.,\n]{1,70}) tile\b/gi)) names.push(m[1]);
+    const names = Array.from(apps.matchAll(/^- +(.+)$/gm), m => plain(m[1]));
+    for (const m of page.markdown.matchAll(/click the ([^.,\n]{1,70}) tile\b/gi)) names.push(plain(m[1]));
     return [...new Set(names)].map(name => `Home Page → ${name}`);
   }
-  const target = title.replace(/ Window$/, "").toLowerCase();
-  const direct = page.menus.filter(path => path.split(" → ").at(-1)?.toLowerCase() === target);
+  const target = normTitle(title.replace(/ Window$/, ""));
+  const direct = page.menus.filter(path => normTitle(path.split(" → ").at(-1) ?? "") === target);
   return direct.length ? direct : page.menus;
 }
