@@ -102,14 +102,14 @@ async function executeLiqlSearch(url: string, userAgent?: string): Promise<any[]
   const response = await fetch(url, {
     headers: {
       Accept: "application/json",
-      "User-Agent": userAgent || "sap-docs-mcp/1.0 (LiQLSearch)",
+      "User-Agent": userAgent || "mcp-sap-b1-docs/1.0 (LiQLSearch)",
     },
     signal: AbortSignal.timeout(CONFIG.SAP_COMMUNITY_TIMEOUT_MS),
   });
 
+  // Throw so that an outage (e.g. HTTP 403 from bot protection) is reported, not shown as "no results".
   if (!response.ok) {
-    console.warn(`[SAP Community] API returned ${response.status}: ${response.statusText}`);
-    return [];
+    throw new Error(`SAP Community API returned HTTP ${response.status}`);
   }
 
   const data = (await response.json()) as any;
@@ -166,13 +166,11 @@ export async function searchCommunityBestMatch(
   // Per-term subject searches (parallel) -- ensures rare terms surface
   const termSearches = queryTerms.map(term => {
     const url = buildLiqlSearchUrl(term, perTermLimit, true, minKudos);
-    console.log(`[SAP Community] LiQL per-term (subject): term="${term}" minKudos=${minKudos}`);
     return executeLiqlSearch(url, userAgent);
   });
 
   // Full-phrase broad search (subject+body)
   const broadUrl = buildLiqlSearchUrl(query, perTermLimit, false, minKudos);
-  console.log(`[SAP Community] LiQL broad (subject+body): query="${query}" minKudos=${minKudos}`);
   const broadSearch = executeLiqlSearch(broadUrl, userAgent);
 
   // allSettled: one slow or failed search must not discard the others. Fail only if every search failed,
@@ -262,7 +260,7 @@ export async function getCommunityPostsByIds(postIds: string[], userAgent?: stri
     const response = await fetch(url, {
       headers: {
         'Accept': 'application/json',
-        'User-Agent': userAgent || 'sap-docs-mcp/1.0 (BatchRetrieval)'
+        'User-Agent': userAgent || 'mcp-sap-b1-docs/1.0 (BatchRetrieval)'
       },
       signal: AbortSignal.timeout(CONFIG.SAP_COMMUNITY_TIMEOUT_MS)
     });
