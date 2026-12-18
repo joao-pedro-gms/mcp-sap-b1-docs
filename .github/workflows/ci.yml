@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -19,7 +22,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: cache/sap-help
-          key: sap-help-${{ hashFiles('src/lib/sources.ts') }}-${{ github.run_id }}
+          key: sap-help-${{ hashFiles('src/lib/sources.ts') }}
           restore-keys: sap-help-
       - run: npm run fetch:help
         timeout-minutes: 40

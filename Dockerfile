@@ -1,4 +1,5 @@
-# Build: docker build -t mcp-sap-b1-docs .   (run "npm run setup" first so sources/ and cache/ are populated)
+# Build: npm run setup && docker build -t mcp-sap-b1-docs .
+# setup fetches the submodules and the SAP Help user guides into cache/, which the image copies.
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
@@ -9,7 +10,7 @@ COPY src ./src
 COPY scripts ./scripts
 COPY sources ./sources
 COPY cache ./cache
-RUN npm run fetch:help && npm run build && npm prune --omit=dev
+RUN npx tsc && node dist/scripts/build-index.js && npm prune --omit=dev
 
 FROM node:22-bookworm-slim
 WORKDIR /app

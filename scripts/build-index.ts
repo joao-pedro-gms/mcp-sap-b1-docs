@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { CONFIG } from "../src/lib/config.js";
-import { SCHEMA, normTitle } from "../src/lib/db.js";
+import { SCHEMA, SCHEMA_VERSION, normTitle } from "../src/lib/db.js";
 import { parseHelpPage, screenPaths } from "../src/lib/helpPage.js";
 import { splitMarkdown } from "../src/lib/markdown.js";
 import { GUIDES, HELP_CACHE, SOURCES, helpUrl } from "../src/lib/sources.js";
@@ -73,25 +73,39 @@ db.transaction(() => {
       console.warn(`! ${g.id}: ${dir}/toc.json not found, skipped (run npm run fetch:help)`);
       continue;
     }
-    const { toc } = JSON.parse(readFileSync(join(dir, "toc.json"), "utf8")) as TocFile;
+    let toc: TocNode[];
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, "toc.json"), "utf8")) as Partial<TocFile>;
+      if (!Array.isArray(parsed.toc)) throw new Error("no toc array");
+      toc = parsed.toc;
+    } catch (e: any) {
+      console.warn(`! ${g.id}: ${dir}/toc.json unreadable (${e.message}), skipped`);
+      continue;
+    }
     const link = (href: string) => { const [file, anchor] = href.split("#"); return helpUrl(g, file) + (anchor ? `#${anchor}` : ""); };
-    const seen = new Set<string>();
+    // A topic can be listed under several nodes; the document is stored once, the first node's title and breadcrumb win.
+    const stored = new Map<string, boolean>();
     let count = 0;
     const walk = (nodes: TocNode[], parent: number | null, trail: string[]) => {
       nodes.forEach((n, ord) => {
         const id = ++tocId;
-        const file = n.u?.split("#")[0];
-        const docId = file && existsSync(join(dir, "pages", file)) ? `${g.id}/${file.replace(/\.html?$/, "")}` : null;
-        insertToc.run(id, g.id, parent, ord, n.t, normTitle(n.t), docId);
-        if (docId && !seen.has(docId)) {
-          seen.add(docId);
-          const page = parseHelpPage(readFileSync(join(dir, "pages", file!), "utf8"), link);
+        const title = typeof n.t === "string" ? n.t : "";
+        // toc.json is remote data: a file name outside the page cache must never reach the file system.
+        let file = typeof n.u === "string" ? n.u.split("#")[0] : undefined;
+        if (file && !/^[a-z0-9_-]+\.html$/i.test(file)) file = undefined;
+        const pagePath = file ? join(dir, "pages", file) : "";
+        const docId = file && existsSync(pagePath) ? `${g.id}/${file.replace(/\.html?$/, "")}` : null;
+        if (docId && !stored.has(docId)) {
+          const page = parseHelpPage(readFileSync(pagePath, "utf8"), link);
+          stored.set(docId, !!page.markdown);
           if (page.markdown) {
-            insert.run(docId, g.id, n.t, normTitle(n.t), null, helpUrl(g, file!), page.markdown, trail.join(" > ") || null, screenPaths(page, g.client, n.t).join("\n") || null);
+            insert.run(docId, g.id, title, normTitle(title), null, helpUrl(g, file!), page.markdown, trail.join(" > ") || null, screenPaths(page, g.client, title).join("\n") || null);
             count++;
           }
         }
-        walk(n.c ?? [], id, [...trail, n.t]);
+        // Only point at documents that exist, so every id handed out by b1_menu can be fetched.
+        insertToc.run(id, g.id, parent, ord, title, normTitle(title), docId && stored.get(docId) ? docId : null);
+        walk(Array.isArray(n.c) ? n.c : [], id, [...trail, title]);
       });
     };
     walk(toc, null, []);
@@ -100,6 +114,7 @@ db.transaction(() => {
 })();
 
 db.exec("INSERT INTO docs_fts(docs_fts) VALUES('rebuild'); INSERT INTO docs_fts(docs_fts) VALUES('optimize');");
+db.pragma(`user_version = ${SCHEMA_VERSION}`);
 const total = (db.prepare("SELECT count(*) AS n FROM docs").get() as { n: number }).n;
 db.close();
 console.log(`Wrote ${total} documents to ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
