@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { headingKey, splitMarkdown } from "../src/lib/markdown.js";
-import { SCHEMA, getTable, searchLocal } from "../src/lib/db.js";
+import { SCHEMA, getTable, normTitle, searchLocal } from "../src/lib/db.js";
+import { parseHelpPage } from "../src/lib/helpPage.js";
 import { resolveHelpResults } from "../src/lib/sapHelp.js";
 import { interleave } from "../src/lib/mcp.js";
 
@@ -45,6 +46,7 @@ describe("local search", () => {
   add.run("d/9/OINV", "b1-dictionary", "OINV - A/R Invoice", "OINV", "9.3", "u2", "DocEntry Int A/R invoice header");
   add.run("di/Layer", "b1-diapi", "Layer (Object)", "Layer", null, "u3", "Layer object");
   add.run("sl/guide", "b1-service-layer", "Service Layer guide", "", null, "u4", "Login creates a session; the B1SESSION cookie identifies it.");
+  add.run("h/numbering", "b1-help", "Document Numbering", "document numbering", null, "u5", "Define numbering series for each document type.");
   db.exec("INSERT INTO docs_fts(docs_fts) VALUES('rebuild')");
 
   it("puts the exact table first and shows only one release", () => {
@@ -61,6 +63,28 @@ describe("local search", () => {
     expect(searchLocal("invoice", { sources: ["b1-diapi"] }, 10, db)).toEqual([]);
     expect(getTable("oinv", "10.0", db)?.url).toBe("u1");
     expect(getTable("NOPE", "10.0", db)).toBeUndefined();
+  });
+
+  it("ignores stopwords and ranks the user guide", () => {
+    expect(searchLocal("how do I define a numbering series", {}, 5, db)[0].id).toBe("h/numbering");
+  });
+});
+
+describe("user guide pages", () => {
+  const html = `<html><head><title>A/R Invoice</title></head><body><div id="d4h5-main-content">
+    <h1>A/R Invoice</h1><p>To access this function, choose <span class="ph menucascade"><img src="navstart.gif"><span class="ph uicontrol">Sales – A/R</span>&nbsp;<img src="navstep.gif">&nbsp;<span class="ph uicontrol">A/R Invoice</span><img src="navend.gif"></span>.</p>
+    <p><a class="xref" href="44fd8a11.html#tab">General Area</a></p></div></body></html>`;
+
+  it("extracts the navigation path and absolute links", () => {
+    const page = parseHelpPage(html, (f) => `https://help.example/${f}`);
+    expect(page.menus).toEqual(["Sales – A/R → A/R Invoice"]);
+    expect(page.markdown).toContain("choose Sales – A/R → A/R Invoice.");
+    expect(page.markdown).toContain("(https://help.example/44fd8a11.html#tab)");
+    expect(page.markdown).not.toContain("gif");
+  });
+
+  it("normalizes titles for lookups", () => {
+    expect(normTitle("  Sales –  A/R ")).toBe(normTitle("sales - a/r"));
   });
 });
 

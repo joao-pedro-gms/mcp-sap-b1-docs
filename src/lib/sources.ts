@@ -57,6 +57,50 @@ export const SOURCES: SourceDef[] = [
   },
 ];
 
+/**
+ * SAP Help Portal user guides downloaded by `npm run fetch:help` into cache/sap-help/<id>/.
+ * Their table of contents mirrors the SAP Business One menus, and the pages carry the
+ * navigation paths ("Sales – A/R → A/R Invoice") and the field descriptions of each window.
+ */
+export interface GuideDef {
+  id: string;
+  name: string;
+  description: string;
+  /** Client the guide describes. */
+  client: "desktop" | "web";
+  product: string;
+  /** Deliverable loio from the help.sap.com URL: /docs/<product>/<deliverable>/<topic>.html */
+  deliverable: string;
+  version: string;
+}
+
+export const GUIDES: GuideDef[] = [
+  {
+    id: "b1-help",
+    name: "SAP Business One 10.0 online help",
+    description: "Official user documentation of the SAP Business One desktop client: every module and window (fields, buttons, tabs), how to open it (menu paths), step-by-step procedures, setup, reports, system messages and localization notes.",
+    client: "desktop",
+    product: "SAP_BUSINESS_ONE",
+    deliverable: "68a2e87fb29941b5bf959a184d9c6727",
+    version: "10.0",
+  },
+  {
+    id: "b1-webclient-help",
+    name: "SAP Business One Web Client user guide",
+    description: "Official user guide of the SAP Business One Web Client (browser UI): navigation, home page, list and object views, documents, analytics and settings.",
+    client: "web",
+    product: "SAP_BUSINESS_ONE_WEB_CLIENT",
+    deliverable: "2554bf7e9aa347729b0547a737e123ac",
+    version: "10.0_SP_2611",
+  },
+];
+
+export const HELP_CACHE = process.env.HELP_CACHE || "cache/sap-help";
+
+export function helpUrl(g: GuideDef, file: string): string {
+  return `https://help.sap.com/docs/${g.product}/${g.deliverable}/${file}?locale=en-US&version=${g.version}`;
+}
+
 export function getSource(id: string): SourceDef | undefined {
   return SOURCES.find((s) => s.id === id);
 }
