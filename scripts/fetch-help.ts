@@ -1,0 +1,77 @@
+// Downloads the SAP Business One user guides (GUIDES) from help.sap.com into cache/sap-help/<id>/:
+// toc.json (the guide's table of contents) and pages/<file> (raw HTML body of each topic).
+// Incremental: pages already on disk are kept unless the guide's build number changed.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { GUIDES, HELP_CACHE, type GuideDef } from "../src/lib/sources.js";
+
+const BASE = "https://help.sap.com/http.svc";
+const CONCURRENCY = 4;
+const HEADERS = { Accept: "application/json", "User-Agent": "mcp-sap-b1-docs/help-sync", Referer: "https://help.sap.com" };
+
+export interface TocNode { t: string; u?: string; c?: TocNode[] }
+export interface TocFile { guide: string; deliverableId: number; buildNo: number; title: string; toc: TocNode[] }
+
+async function getJson(path: string, params: Record<string, string | number>): Promise<any> {
+  const url = `${BASE}/${path}?${new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]))}`;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json();
+      if (body.status !== "OK") throw new Error(body.message ?? "status not OK");
+      return body.data;
+    } catch (e: any) {
+      if (attempt >= 6) throw new Error(`${path} ${JSON.stringify(params)}: ${e.message}`);
+      await new Promise((r) => setTimeout(r, 5000 * attempt));
+    }
+  }
+}
+
+function files(nodes: TocNode[], out: string[] = []): string[] {
+  for (const n of nodes) {
+    if (n.u) out.push(n.u);
+    files(n.c ?? [], out);
+  }
+  return out;
+}
+
+async function syncGuide(g: GuideDef): Promise<void> {
+  const dir = join(HELP_CACHE, g.id);
+  const meta = await getJson("deliverableMetadata", {
+    product_url: g.product, deliverable_url: g.deliverable, version: g.version,
+    loadlandingpageontopicnotfound: "true", language: "en-US", deliverableInfo: 1,
+  });
+  const deliverableId: number = meta.deliverable.id;
+  const buildNo: number = meta.deliverable.buildNo;
+  const info = await getJson("pagecontent", { deliverableInfo: 1, deliverable_id: deliverableId, buildNo, loadlandingpageontopicnotfound: "true" });
+  const toc: TocFile = { guide: g.id, deliverableId, buildNo, title: info.deliverable.title, toc: info.deliverable.fullToc ?? [] };
+
+  const tocPath = join(dir, "toc.json");
+  const old: TocFile | null = existsSync(tocPath) ? JSON.parse(readFileSync(tocPath, "utf8")) : null;
+  if (old && old.buildNo !== buildNo) rmSync(join(dir, "pages"), { recursive: true, force: true });
+  mkdirSync(join(dir, "pages"), { recursive: true });
+
+  const todo = [...new Set(files(toc.toc))].filter((f) => !existsSync(join(dir, "pages", f)));
+  let done = 0;
+  let failed = 0;
+  const worker = async () => {
+    for (let f = todo.shift(); f; f = todo.shift()) {
+      try {
+        const page = await getJson("pagecontent", { deliverableInfo: 0, deliverable_id: deliverableId, buildNo, file_path: f });
+        writeFileSync(join(dir, "pages", f), page.body ?? "");
+      } catch (e: any) {
+        failed++;
+        console.warn(`  ! ${e.message}`);
+      }
+      if (++done % 500 === 0) console.log(`  ${g.id}: ${done} pages fetched`);
+    }
+  };
+  const total = todo.length;
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  writeFileSync(tocPath, JSON.stringify(toc));
+  console.log(`✓ ${g.id}: "${toc.title}" build ${buildNo}, ${files(toc.toc).length} topics (${total - failed} new, ${failed} failed)`);
+  if (failed) process.exitCode = 1;
+}
+
+for (const g of GUIDES) await syncGuide(g);

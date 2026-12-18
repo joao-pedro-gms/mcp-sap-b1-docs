@@ -1,14 +1,14 @@
 // MCP server for SAP Business One documentation: tool definitions and handlers.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { getDoc, getTable, searchLocal, type LocalHit } from "./db.js";
+import { GUIDE_SOURCES, findScreen, getDoc, getTable, searchLocal, tocChildren, tocContext, tocResolve, type DocRow, type LocalHit, type TocEntry } from "./db.js";
 import { getSapHelpDocument, searchSapHelp } from "./sapHelp.js";
 import { getCommunityPostById, searchCommunityBestMatch } from "./communityBestMatch.js";
-import { SOURCES } from "./sources.js";
+import { GUIDES, SOURCES } from "./sources.js";
 import { truncateContent } from "./truncate.js";
 
 export const SERVER_NAME = "sap-b1-docs";
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = "1.1.0";
 
 const COMMUNITY_PREFIX = "community-";
 
@@ -43,20 +43,112 @@ export function interleave<T>(a: T[], b: T[]): T[] {
   return out;
 }
 
-const sourceList = SOURCES.map((s) => `• ${s.id}: ${s.description}`).join("\n");
+const sourceList = [...GUIDES, ...SOURCES].map((s) => `• ${s.id}: ${s.description}`).join("\n");
+
+const INSTRUCTIONS = `SAP Business One (SAP B1) documentation focused on the user interface: which window does what, how to open it (menu paths), what its fields, tabs and buttons mean, and the step-by-step procedures.
+- To answer "where/how do I ..." questions: \`b1_navigate\` with the window or function name (e.g. "A/R Invoice", "Business Partner Master Data", "Document Settings").
+- To walk the menu tree module by module: \`b1_menu\` (no path = main menu modules).
+- Anything else: \`search\`, then \`fetch\` the result id. \`b1_table\` gives the database table behind a window.
+Desktop client is the default; pass client "web" for the browser-based Web Client.`;
+
+function clientSource(client?: "desktop" | "web"): string {
+  return client === "web" ? "b1-webclient-help" : "b1-help";
+}
+
+function entry(e: TocEntry) {
+  return { title: e.title, ...(e.doc_id ? { id: e.doc_id } : {}), ...(e.children ? { children: e.children } : {}) };
+}
+
+/** Navigation of a topic: its own menu paths, or the nearest ancestor's (field-level pages describe a window opened elsewhere). */
+function navigationOf(doc: DocRow, ancestors: TocEntry[]): { menus: string[]; from?: string } {
+  if (doc.menus) return { menus: doc.menus.split("\n") };
+  for (const a of [...ancestors].reverse()) {
+    const parent = a.doc_id ? getDoc(a.doc_id) : undefined;
+    if (parent?.menus) return { menus: parent.menus.split("\n"), from: parent.title };
+  }
+  return { menus: [] };
+}
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
+
+  server.registerTool("b1_navigate", {
+    title: "How to open and use a SAP Business One window",
+    description: `Find a SAP Business One window or function by name and return how to reach it (menu path, e.g. "Sales – A/R → A/R Invoice"), where it sits in the menu tree, its documentation (fields, tabs, buttons, behaviour) and its sub-topics (field areas, procedures) as ids for \`fetch\`.
+Use for questions like "where do I create an A/R invoice", "how do I open the Item Master Data", "what does the field X in window Y mean".`,
+    inputSchema: {
+      screen: z.string().min(2).describe("Window or function name in English, e.g. 'A/R Invoice', 'Business Partner Master Data', 'Journal Entry', 'General Settings', 'Approval Procedures'"),
+      client: z.enum(["desktop", "web"]).optional().describe("SAP B1 client: desktop (default) or web (Web Client)"),
+    },
+  }, async ({ screen, client }) => {
+    try {
+      const doc = findScreen(screen, [clientSource(client)]);
+      if (!doc) {
+        const suggestions = searchLocal(screen, { sources: GUIDE_SOURCES }, 8).map(fromLocal);
+        return { ...json({ error: `No window or function named "${screen}" found`, suggestions }), isError: true };
+      }
+      const { ancestors, children } = tocContext(doc.id);
+      const nav = navigationOf(doc, ancestors);
+      const { content, ...truncation } = truncateContent(doc.content);
+      return json({
+        id: doc.id,
+        title: doc.title,
+        url: doc.url,
+        navigation: nav.menus,
+        ...(nav.from ? { navigationOf: nav.from } : {}),
+        menuTree: ancestors.map((a) => a.title).concat(doc.title).join(" > "),
+        subtopics: children.map(entry),
+        text: content,
+        ...(truncation.wasTruncated ? { truncation } : {}),
+      });
+    } catch (e: any) {
+      return fail(e.message);
+    }
+  });
+
+  server.registerTool("b1_menu", {
+    title: "Browse the SAP Business One menu",
+    description: `Browse the SAP Business One user documentation tree, which follows the main menu: modules (Administration, Financials, Sales - A/R, Purchasing - A/P, Business Partners, Banking, Inventory, Production, MRP, Service, Human Resources, Reports...), then their windows and procedures.
+Without a path it lists the modules. Pass a path to drill down, e.g. "Sales - A/R" or "Sales - A/R > Sales Documents". Ids can be passed to \`fetch\`; titles can be passed to \`b1_navigate\`.`,
+    inputSchema: {
+      path: z.string().optional().describe("Menu path, segments separated by '>' (e.g. 'Inventory > Item Master Data'). Empty = top level"),
+      client: z.enum(["desktop", "web"]).optional().describe("SAP B1 client: desktop (default) or web (Web Client)"),
+    },
+  }, async ({ path, client }) => {
+    try {
+      const source = clientSource(client);
+      const segments = (path ?? "").split(/>|→/).map((s) => s.trim()).filter(Boolean);
+      if (!segments.length) {
+        let top = tocChildren(undefined, source);
+        // The Web Client guide has a single root node; its children are the modules.
+        if (top.length === 1 && top[0].children) top = tocChildren(top[0].id);
+        return json({ path: "", children: top.map(entry) });
+      }
+      const { node, trail, missing } = tocResolve(segments, source);
+      if (missing) {
+        const options = (node ? tocChildren(node.id) : tocChildren(undefined, source)).map((e) => e.title);
+        return { ...json({ error: `"${missing}" not found under "${trail.join(" > ") || "top level"}"`, options }), isError: true };
+      }
+      const doc = node!.doc_id ? getDoc(node!.doc_id) : undefined;
+      return json({
+        path: trail.join(" > "),
+        ...(doc ? { id: doc.id, url: doc.url, ...(doc.menus ? { navigation: doc.menus.split("\n") } : {}) } : {}),
+        children: tocChildren(node!.id).map(entry),
+      });
+    } catch (e: any) {
+      return fail(e.message);
+    }
+  });
 
   server.registerTool("search", {
     title: "Search SAP Business One documentation",
-    description: `Search SAP Business One (SAP B1) documentation and reference data. Returns ranked results; pass a result id to \`fetch\` for the full text.
+    description: `Search SAP Business One (SAP B1) documentation, ranked with the user guides (windows, fields, menu paths, procedures) first. Returns ranked results; pass a result id to \`fetch\` for the full text. For one window use \`b1_navigate\`.
 
 Offline sources (always searched):
 ${sourceList}
 Online (includeOnline=true, default): SAP Help Portal, limited to the SAP Business One products (SQL/HANA editions and Web Client).
 
-Tips: query in English; exact names work best (table OINV, DI API object Documents, Service Layer entity BusinessPartner, enum BoObjectTypes). For one table's columns use \`b1_table\`.`,
+Tips: query in English; window names ("A/R Invoice", "Item Master Data") and exact names work best (table OINV, DI API object Documents, Service Layer entity BusinessPartner, enum BoObjectTypes). For one table's columns use \`b1_table\`.`,
     inputSchema: {
       query: z.string().min(1).describe("Search terms in English, e.g. 'A/R invoice table', 'Service Layer login session', 'OITM ItemCode'"),
       sources: z.array(z.string()).optional()
@@ -78,7 +170,12 @@ Tips: query in English; exact names work best (table OINV, DI API object Documen
     if (includeOnline) {
       const help = await searchSapHelp(query);
       onlineError = help.error;
-      online = help.results.map((r) => ({
+      // Pages of the downloaded user guides are already in the offline results.
+      const isOffline = (url = "") => {
+        const loio = url.match(/\/([0-9a-f]{32})\.html/)?.[1];
+        return !!loio && GUIDE_SOURCES.some((g) => { try { return !!getDoc(`${g}/${loio}`); } catch { return false; } });
+      };
+      online = help.results.filter((r) => !isOffline(r.url)).map((r) => ({
         id: r.id, title: r.title, url: r.url ?? "", snippet: r.snippet, source: "sap-help",
         ...(r.metadata?.versionId ? { version: r.metadata.versionId } : {}),
       }));
@@ -90,7 +187,7 @@ Tips: query in English; exact names work best (table OINV, DI API object Documen
 
   server.registerTool("fetch", {
     title: "Fetch a document",
-    description: "Return the full text of a result from `search`, `b1_table` or `sap_community_search`, by its id.",
+    description: "Return the full text of a result from `search`, `b1_navigate`, `b1_menu`, `b1_table` or `sap_community_search`, by its id. User-guide documents also return their menu path (navigation).",
     inputSchema: {
       id: z.string().min(1).describe("Exact id from a search result, e.g. 'b1-dictionary/10.0/dict/Marketing-Documents-1/OINV'"),
     },
@@ -108,7 +205,12 @@ Tips: query in English; exact names work best (table OINV, DI API object Documen
       const doc = getDoc(id);
       if (!doc) return fail(`Document "${id}" not found. Use an id returned by search.`);
       const { content, ...truncation } = truncateContent(doc.content);
-      return json({ id, title: doc.title, text: content, url: doc.url, metadata: { source: doc.source, ...(doc.version ? { version: doc.version } : {}), ...(truncation.wasTruncated ? { truncation } : {}) } });
+      return json({
+        id, title: doc.title, text: content, url: doc.url,
+        ...(doc.menus ? { navigation: doc.menus.split("\n") } : {}),
+        ...(doc.path ? { menuTree: `${doc.path} > ${doc.title}` } : {}),
+        metadata: { source: doc.source, ...(doc.version ? { version: doc.version } : {}), ...(truncation.wasTruncated ? { truncation } : {}) },
+      });
     } catch (e: any) {
       return fail(e.message);
     }

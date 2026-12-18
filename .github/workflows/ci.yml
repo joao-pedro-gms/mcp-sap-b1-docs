@@ -15,5 +15,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The SAP Help user guides are downloaded, not committed; the cache keeps reruns incremental.
+      - uses: actions/cache@v4
+        with:
+          path: cache/sap-help
+          key: sap-help-${{ hashFiles('src/lib/sources.ts') }}-${{ github.run_id }}
+          restore-keys: sap-help-
+      - run: npm run fetch:help
+        continue-on-error: true
+        timeout-minutes: 40
       - run: npm run build
       - run: npm test

@@ -1,7 +1,7 @@
 {
   "name": "mcp-sap-b1-docs",
-  "version": "1.0.0",
-  "description": "MCP server with SAP Business One documentation and reference data: database tables, DI API, Service Layer, Web Client UI API, SAP Help and SAP Community",
+  "version": "1.1.0",
+  "description": "MCP server for the SAP Business One user interface: windows, fields, menu paths and procedures from the official user guides, plus database tables, DI API, Service Layer, SAP Help and SAP Community",
   "type": "module",
   "main": "dist/src/server.js",
   "bin": {
@@ -11,13 +11,14 @@
     "node": ">=20"
   },
   "scripts": {
-    "setup": "bash setup.sh",
+    "setup": "bash setup.sh && npm run fetch:help",
     "build:tsc": "tsc",
     "build": "tsc && node dist/scripts/build-index.js",
     "start": "node dist/src/server.js",
     "start:http": "node dist/src/streamable-http-server.js",
     "test": "tsc && vitest run",
-    "inspect": "npx @modelcontextprotocol/inspector node dist/src/server.js"
+    "inspect": "npx @modelcontextprotocol/inspector node dist/src/server.js",
+    "fetch:help": "tsc && node dist/scripts/fetch-help.js"
   },
   "dependencies": {
     "@mixmark-io/domino": "^2.2.0",

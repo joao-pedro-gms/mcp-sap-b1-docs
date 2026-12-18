@@ -3,9 +3,11 @@ import Database from "better-sqlite3";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { CONFIG } from "../src/lib/config.js";
-import { SCHEMA } from "../src/lib/db.js";
+import { SCHEMA, normTitle } from "../src/lib/db.js";
+import { parseHelpPage } from "../src/lib/helpPage.js";
 import { splitMarkdown } from "../src/lib/markdown.js";
-import { SOURCES } from "../src/lib/sources.js";
+import { GUIDES, HELP_CACHE, SOURCES, helpUrl } from "../src/lib/sources.js";
+import type { TocFile, TocNode } from "./fetch-help.js";
 
 // Flat lookup lists that only repeat what the per-entry documents already hold.
 function skipFile(path: string): boolean {
@@ -26,7 +28,8 @@ mkdirSync(dirname(out), { recursive: true });
 rmSync(out, { force: true });
 const db = new Database(out);
 db.exec(SCHEMA);
-const insert = db.prepare("INSERT INTO docs (id, source, title, key, version, url, content) VALUES (?, ?, ?, ?, ?, ?, ?)");
+const insert = db.prepare("INSERT INTO docs (id, source, title, key, version, url, content, path, menus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+const insertToc = db.prepare("INSERT INTO toc (id, source, parent, ord, title, norm, doc_id) VALUES (?, ?, ?, ?, ?, ?, ?)");
 
 let missing = 0;
 db.transaction(() => {
@@ -53,12 +56,46 @@ db.transaction(() => {
           if (used.has(id)) id = `${id}-${i + 1}`;
           used.add(id);
           const url = `${src.urlBase}${rel}${p.anchor ? `#${p.anchor}` : ""}`;
-          insert.run(id, src.id, p.title, p.key, version, url, p.content);
+          insert.run(id, src.id, p.title, p.key, version, url, p.content, null, null);
           count++;
         });
       }
     }
     console.log(`✓ ${src.id}: ${count} documents`);
+  }
+
+  // SAP Help user guides: one document per topic, plus the table of contents (the menu tree).
+  let tocId = 0;
+  for (const g of GUIDES) {
+    const dir = join(HELP_CACHE, g.id);
+    if (!existsSync(join(dir, "toc.json"))) {
+      // Not fatal: the server still answers from SAP Help online, only without the offline menu tree.
+      console.warn(`! ${g.id}: ${dir}/toc.json not found, skipped (run npm run fetch:help)`);
+      continue;
+    }
+    const { toc } = JSON.parse(readFileSync(join(dir, "toc.json"), "utf8")) as TocFile;
+    const link = (href: string) => { const [file, anchor] = href.split("#"); return helpUrl(g, file) + (anchor ? `#${anchor}` : ""); };
+    const seen = new Set<string>();
+    let count = 0;
+    const walk = (nodes: TocNode[], parent: number | null, trail: string[]) => {
+      nodes.forEach((n, ord) => {
+        const id = ++tocId;
+        const file = n.u?.split("#")[0];
+        const docId = file && existsSync(join(dir, "pages", file)) ? `${g.id}/${file.replace(/\.html?$/, "")}` : null;
+        insertToc.run(id, g.id, parent, ord, n.t, normTitle(n.t), docId);
+        if (docId && !seen.has(docId)) {
+          seen.add(docId);
+          const page = parseHelpPage(readFileSync(join(dir, "pages", file!), "utf8"), link);
+          if (page.markdown) {
+            insert.run(docId, g.id, n.t, normTitle(n.t), null, helpUrl(g, file!), page.markdown, trail.join(" > ") || null, page.menus.join("\n") || null);
+            count++;
+          }
+        }
+        walk(n.c ?? [], id, [...trail, n.t]);
+      });
+    };
+    walk(toc, null, []);
+    console.log(`✓ ${g.id}: ${count} documents, ${tocId} menu/toc nodes so far`);
   }
 })();
 
