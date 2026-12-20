@@ -1,7 +1,7 @@
 // MCP server for SAP Business One documentation: tool definitions and handlers.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { GUIDE_SOURCES, findScreen, getDoc, getTable, searchLocal, tocChildren, tocContext, tocResolve, type DocRow, type LocalHit, type TocEntry } from "./db.js";
+import { GUIDE_SOURCES, existingIds, findScreen, getDoc, getTable, searchLocal, tocChildren, tocContext, tocResolve, type DocRow, type LocalHit, type TocEntry } from "./db.js";
 import { getSapHelpDocument, searchSapHelp } from "./sapHelp.js";
 import { getCommunityPostById, searchCommunityBestMatch } from "./communityBestMatch.js";
 import { GUIDES, SOURCES } from "./sources.js";
@@ -52,19 +52,22 @@ const INSTRUCTIONS = `SAP Business One (SAP B1) documentation focused on the use
 Desktop client is the default; pass client "web" for the browser-based Web Client.`;
 
 function clientSource(client?: "desktop" | "web"): string {
-  return client === "web" ? "b1-webclient-help" : "b1-help";
+  return GUIDES.find((g) => g.client === (client ?? "desktop"))!.id;
 }
 
 function entry(e: TocEntry) {
   return { title: e.title, ...(e.doc_id ? { id: e.doc_id } : {}), ...(e.children ? { children: e.children } : {}) };
 }
 
+/** `menus` is stored newline separated. */
+const menusOf = (doc: DocRow): string[] => doc.menus?.split("\n") ?? [];
+
 /** Navigation of a topic: its own menu paths, or the nearest ancestor's (field-level pages describe a window opened elsewhere). */
 function navigationOf(doc: DocRow, ancestors: TocEntry[]): { menus: string[]; from?: string } {
-  if (doc.menus) return { menus: doc.menus.split("\n") };
+  if (doc.menus) return { menus: menusOf(doc) };
   for (const a of [...ancestors].reverse()) {
     const parent = a.doc_id ? getDoc(a.doc_id) : undefined;
-    if (parent?.menus) return { menus: parent.menus.split("\n"), from: parent.title };
+    if (parent?.menus) return { menus: menusOf(parent), from: parent.title };
   }
   return { menus: [] };
 }
@@ -122,6 +125,7 @@ Without a path it lists the modules. Pass a path to drill down, e.g. "Sales - A/
         let top = tocChildren(undefined, source);
         // The Web Client guide has a single root node; its children are the modules.
         if (top.length === 1 && top[0].children) top = tocChildren(top[0].id);
+        if (!top.length) return fail(`The ${client ?? "desktop"} menu tree is not in the index. Run "npm run fetch:help" and "npm run build".`);
         return json({ path: "", children: top.map(entry) });
       }
       const { node, trail, missing } = tocResolve(segments, source);
@@ -132,7 +136,7 @@ Without a path it lists the modules. Pass a path to drill down, e.g. "Sales - A/
       const doc = node!.doc_id ? getDoc(node!.doc_id) : undefined;
       return json({
         path: trail.join(" > "),
-        ...(doc ? { id: doc.id, url: doc.url, ...(doc.menus ? { navigation: doc.menus.split("\n") } : {}) } : {}),
+        ...(doc ? { id: doc.id, url: doc.url, ...(doc.menus ? { navigation: menusOf(doc) } : {}) } : {}),
         children: tocChildren(node!.id).map(entry),
       });
     } catch (e: any) {
@@ -171,10 +175,15 @@ Tips: query in English; window names ("A/R Invoice", "Item Master Data") and exa
       const help = await searchSapHelp(query);
       onlineError = help.error;
       // Pages of the downloaded user guides are already in the offline results.
-      const isOffline = (url = "") => {
-        const loio = url.match(/\/([0-9a-f]{32})\.html/)?.[1];
-        return !!loio && GUIDE_SOURCES.some((g) => { try { return !!getDoc(`${g}/${loio}`); } catch { return false; } });
-      };
+      const loioOf = (url = "") => url.match(/\/([0-9a-f]{32})\.html/i)?.[1]?.toLowerCase();
+      let offline = new Set<string>();
+      try {
+        const loios = help.results.map((r) => loioOf(r.url)).filter((l): l is string => !!l);
+        offline = existingIds(GUIDE_SOURCES.flatMap((g) => loios.map((l) => `${g}/${l}`)));
+      } catch (e: any) {
+        localError ??= e.message;
+      }
+      const isOffline = (url?: string) => { const l = loioOf(url); return !!l && GUIDE_SOURCES.some((g) => offline.has(`${g}/${l}`)); };
       online = help.results.filter((r) => !isOffline(r.url)).map((r) => ({
         id: r.id, title: r.title, url: r.url ?? "", snippet: r.snippet, source: "sap-help",
         ...(r.metadata?.versionId ? { version: r.metadata.versionId } : {}),
@@ -207,7 +216,7 @@ Tips: query in English; window names ("A/R Invoice", "Item Master Data") and exa
       const { content, ...truncation } = truncateContent(doc.content);
       return json({
         id, title: doc.title, text: content, url: doc.url,
-        ...(doc.menus ? { navigation: doc.menus.split("\n") } : {}),
+        ...(doc.menus ? { navigation: menusOf(doc) } : {}),
         ...(doc.path ? { menuTree: `${doc.path} > ${doc.title}` } : {}),
         metadata: { source: doc.source, ...(doc.version ? { version: doc.version } : {}), ...(truncation.wasTruncated ? { truncation } : {}) },
       });

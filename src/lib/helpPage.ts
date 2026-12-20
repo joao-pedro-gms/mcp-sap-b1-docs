@@ -26,8 +26,11 @@ export function parseHelpPage(html: string, link: (file: string) => string): Hel
   }
   for (const el of Array.from(root.querySelectorAll("img, script, style, nav, .related-links-title"))) el.remove();
   for (const a of Array.from(root.querySelectorAll("a[href]"))) {
-    const href = a.getAttribute("href")!;
-    if (!/^[a-z]+:/i.test(href) && !href.startsWith("#")) a.setAttribute("href", link(href));
+    const href = a.getAttribute("href")!.trim();
+    // Keep in-page and web links, resolve topic files; drop other schemes (javascript:, data:) and protocol-relative links.
+    if (href.startsWith("#") || /^https?:\/\//i.test(href)) continue;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) a.removeAttribute("href");
+    else a.setAttribute("href", href.startsWith("/") ? `https://help.sap.com${href}` : link(href));
   }
   return { markdown: htmlToMarkdown(root.innerHTML).replace(/\n{3,}/g, "\n\n"), menus };
 }

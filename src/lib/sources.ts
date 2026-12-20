@@ -64,7 +64,6 @@ export const SOURCES: SourceDef[] = [
  */
 export interface GuideDef {
   id: string;
-  name: string;
   description: string;
   /** Client the guide describes. */
   client: "desktop" | "web";
@@ -77,7 +76,6 @@ export interface GuideDef {
 export const GUIDES: GuideDef[] = [
   {
     id: "b1-help",
-    name: "SAP Business One 10.0 online help",
     description: "Official user documentation of the SAP Business One desktop client: every module and window (fields, buttons, tabs), how to open it (menu paths), step-by-step procedures, setup, reports, system messages and localization notes.",
     client: "desktop",
     product: "SAP_BUSINESS_ONE",
@@ -86,7 +84,6 @@ export const GUIDES: GuideDef[] = [
   },
   {
     id: "b1-webclient-help",
-    name: "SAP Business One Web Client user guide",
     description: "Official user guide of the SAP Business One Web Client (browser UI): navigation, home page, list and object views, documents, analytics and settings.",
     client: "web",
     product: "SAP_BUSINESS_ONE_WEB_CLIENT",
@@ -94,6 +91,10 @@ export const GUIDES: GuideDef[] = [
     version: "10.0_SP_2611",
   },
 ];
+
+/** Table of contents as served by SAP Help (t = title, u = topic file, c = children), saved as toc.json. */
+export interface TocNode { t: string; u?: string; c?: TocNode[] }
+export interface TocFile { guide: string; deliverableId: number; buildNo: number; title: string; toc: TocNode[] }
 
 export const HELP_CACHE = process.env.HELP_CACHE || "cache/sap-help";
 
