@@ -6,8 +6,7 @@ import { CONFIG } from "../src/lib/config.js";
 import { SCHEMA, SCHEMA_VERSION, normTitle } from "../src/lib/db.js";
 import { parseHelpPage, screenPaths } from "../src/lib/helpPage.js";
 import { splitMarkdown } from "../src/lib/markdown.js";
-import { GUIDES, HELP_CACHE, SOURCES, helpUrl } from "../src/lib/sources.js";
-import type { TocFile, TocNode } from "./fetch-help.js";
+import { GUIDES, HELP_CACHE, SOURCES, helpUrl, type TocFile, type TocNode } from "../src/lib/sources.js";
 
 // Flat lookup lists that only repeat what the per-entry documents already hold.
 function skipFile(path: string): boolean {
@@ -94,7 +93,7 @@ db.transaction(() => {
         let file = typeof n.u === "string" ? n.u.split("#")[0] : undefined;
         if (file && !/^[a-z0-9_-]+\.html$/i.test(file)) file = undefined;
         const pagePath = file ? join(dir, "pages", file) : "";
-        const docId = file && existsSync(pagePath) ? `${g.id}/${file.replace(/\.html?$/, "")}` : null;
+        const docId = file && existsSync(pagePath) ? `${g.id}/${file.replace(/\.html?$/i, "")}` : null;
         if (docId && !stored.has(docId)) {
           const page = parseHelpPage(readFileSync(pagePath, "utf8"), link);
           stored.set(docId, !!page.markdown);

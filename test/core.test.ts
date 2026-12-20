@@ -3,6 +3,7 @@ import Database from "better-sqlite3";
 import { headingKey, splitMarkdown } from "../src/lib/markdown.js";
 import { SCHEMA, getTable, normTitle, searchLocal } from "../src/lib/db.js";
 import { parseHelpPage } from "../src/lib/helpPage.js";
+import { files } from "../scripts/fetch-help.js";
 import { resolveHelpResults } from "../src/lib/sapHelp.js";
 import { interleave } from "../src/lib/mcp.js";
 
@@ -81,6 +82,21 @@ describe("user guide pages", () => {
     expect(page.markdown).toContain("choose Sales – A/R → A/R Invoice.");
     expect(page.markdown).toContain("(https://help.example/44fd8a11.html#tab)");
     expect(page.markdown).not.toContain("gif");
+  });
+
+  it("keeps safe links only", () => {
+    const page = parseHelpPage(
+      '<div id="d4h5-main-content"><a href="javascript:alert(1)">x</a> <a href="//evil.example/a">y</a> <a href="/docs/a.html">z</a> <a href="https://sap.com/">w</a></div>',
+      (f) => `https://help.example/${f}`,
+    );
+    expect(page.markdown).not.toMatch(/javascript:|evil\.example/);
+    expect(page.markdown).toContain("(https://help.sap.com/docs/a.html)");
+    expect(page.markdown).toContain("(https://sap.com/)");
+  });
+
+  it("skips unexpected topic names and rejects unsafe ones", () => {
+    expect(files([{ t: "a", u: "ab12.html#x" }, { t: "b", u: "a b.html", c: [{ t: "c", u: "C3.HTML" }] }])).toEqual(["ab12.html", "C3.HTML"]);
+    expect(() => files([{ t: "a", u: "../x.html" }])).toThrow(/Unsafe/);
   });
 
   it("normalizes titles for lookups", () => {

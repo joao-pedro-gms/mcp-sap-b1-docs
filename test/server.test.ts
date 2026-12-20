@@ -66,6 +66,13 @@ describe.skipIf(!existsSync(CONFIG.DB_PATH))("MCP server", async () => {
     const bad = await call("b1_menu", { path: "Financials > nonsense" });
     expect(bad.isError).toBe(true);
     expect(bad.body.options).toContain("Journal Entry");
+    const punct = await call("b1_menu", { path: "Financials > -" });
+    expect(punct.isError).toBe(true);
+  });
+
+  it.skipIf(!hasGuide)("understands a screen named in a sentence", async () => {
+    const { body } = await call("b1_navigate", { screen: "how to open the item master data window" });
+    expect(body.navigation).toContain("Inventory → Item Master Data");
   });
 
   it.skipIf(!hasGuide)("ranks the user guide first for UI questions", async () => {

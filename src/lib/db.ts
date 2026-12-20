@@ -2,6 +2,7 @@
 import Database from "better-sqlite3";
 import { existsSync } from "node:fs";
 import { CONFIG } from "./config.js";
+import { GUIDES } from "./sources.js";
 
 export interface DocRow {
   id: string;
@@ -48,7 +49,8 @@ CREATE INDEX toc_doc ON toc(doc_id);
 `;
 
 /** User-guide sources (SAP Help online help); ranked first because this server is about the B1 screens. */
-export const GUIDE_SOURCES = ["b1-help", "b1-webclient-help"];
+export const GUIDE_SOURCES = GUIDES.map((g) => g.id);
+const GUIDE_SQL = GUIDE_SOURCES.map((id) => `'${id}'`).join(", ");
 
 /** Lowercase, plain hyphens, single spaces: "Sales – A/R" and "sales - a/r" compare equal. */
 export function normTitle(s: string): string {
@@ -83,7 +85,9 @@ export function closeDb(): void {
 
 const STOPWORDS = new Set("a an and are can do does for from how i in is it of on or the to what where which with".split(" "));
 
-function tokens(query: string): string[] {
+const NAV_WORDS = new Set("access find get go menu open screen window".split(" "));
+
+export function tokens(query: string): string[] {
   const all = [...new Set(query.match(/[\p{L}\p{N}_]+/gu) ?? [])];
   const words = all.filter((t) => !STOPWORDS.has(t.toLowerCase()));
   return (words.length ? words : all).slice(0, 32);
@@ -126,11 +130,18 @@ export function searchLocal(query: string, filter: LocalFilter = {}, limit = 20,
       `SELECT d.id, d.source, d.title, d.version, d.url, snippet(docs_fts, 3, '', '', ' … ', 32) AS snippet
        FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
        WHERE docs_fts MATCH ?${filterSql(filter, params)}
-       ORDER BY bm25(docs_fts, 10.0, 20.0, 3.0, 1.0) * (CASE WHEN d.source IN ('b1-help', 'b1-webclient-help') THEN 2 ELSE 1 END) LIMIT ?`
+       ORDER BY bm25(docs_fts, 10.0, 20.0, 3.0, 1.0) * (CASE WHEN d.source IN (${GUIDE_SQL}) THEN 2 ELSE 1 END) LIMIT ?`
     ).all(...params, limit) as LocalHit[];
     for (const r of rows) if (!hits.has(r.id) && hits.size < limit) hits.set(r.id, r);
   }
   return [...hits.values()];
+}
+
+/** Which of these ids exist, in one query. */
+export function existingIds(ids: string[], database = openDb()): Set<string> {
+  if (!ids.length) return new Set();
+  const rows = database.prepare(`SELECT id FROM docs WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids) as { id: string }[];
+  return new Set(rows.map((r) => r.id));
 }
 
 export function getDoc(id: string, database = openDb()): DocRow | undefined {
@@ -174,7 +185,8 @@ export function findScreen(name: string, sources = GUIDE_SOURCES, database = ope
      ORDER BY menus IS NULL, key = ? DESC, length(content) DESC LIMIT 1`
   ).get(...params, n) as DocRow | undefined;
   if (exact) return exact;
-  const terms = [...new Set(n.match(/[\p{L}\p{N}_]+/gu) ?? [])];
+  // "how to open the item master data window" → item, master, data
+  const terms = tokens(n).filter((t) => !NAV_WORDS.has(t));
   if (!terms.length) return undefined;
   const p2: unknown[] = [`title : (${terms.map((t) => `"${t}"`).join(" ")})`];
   const row = database.prepare(
@@ -227,6 +239,8 @@ export function tocResolve(path: string[], source: string, database = openDb()):
   const trail: string[] = [];
   for (const seg of path) {
     const n = normTitle(seg);
+    // A segment with no letters or digits ("-", "/") would substring-match half the tree.
+    if (!/[\p{L}\p{N}]/u.test(n)) return { node, trail, missing: seg };
     const parent = node?.id ?? null;
     const hit = find.get(source, parent, parent, n, `${n} window`, n, n, `${n} window`) as TocEntry | undefined;
     if (!hit) return { node, trail, missing: seg };

@@ -1,4 +1,4 @@
-# Build: npm run setup && docker build -t mcp-sap-b1-docs .
+# Build: npm ci && npm run setup && docker build -t mcp-sap-b1-docs .
 # setup fetches the submodules and the SAP Help user guides into cache/, which the image copies.
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
